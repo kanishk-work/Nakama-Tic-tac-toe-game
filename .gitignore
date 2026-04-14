@@ -19,6 +19,4 @@ Thumbs.db
 .vscode/
 
 # Local volumes and caches
-server/data/*.db
-server/data/*.wal
-server/data/*.shm
+server/data/

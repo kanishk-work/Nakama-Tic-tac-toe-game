@@ -7,7 +7,7 @@ socket:
 session:
   token_expiry_sec: 7200
 runtime:
-  js_entrypoint: "modules/index.js"
+  js_entrypoint: "index.js"
   path: "/nakama/data/modules"
 logger:
   level: "INFO"
