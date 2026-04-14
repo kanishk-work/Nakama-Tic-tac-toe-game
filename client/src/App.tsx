@@ -4,6 +4,7 @@ import { Client, Session, Socket } from "@heroiclabs/nakama-js";
 type Cell = "" | "X" | "O";
 
 type Player = {
+  userId: string;
   username: string;
   mark: "X" | "O";
 };
@@ -25,8 +26,8 @@ type Room = {
 
 const MATCH_OPCODES = {
   STATE: 1,
-  MOVE: 2,
   ERROR: 3,
+  MOVE_BASE: 100,
 };
 
 const getEnv = (name: string, fallback: string): string => {
@@ -70,7 +71,10 @@ export default function App() {
   const [error, setError] = useState<string>("");
   const [loading, setLoading] = useState<boolean>(false);
 
-  const me = useMemo(() => gameState.players.find((p) => p.username === username) || null, [gameState.players, username]);
+  const me = useMemo(() => {
+    if (!session?.user_id) return null;
+    return gameState.players.find((p) => p.userId === session.user_id) || null;
+  }, [gameState.players, session?.user_id]);
 
   useEffect(() => {
     if (!socket) return;
@@ -157,7 +161,6 @@ export default function App() {
       const parsed = (res.payload || {}) as { matchId: string };
       const joined = await socket.joinMatch(parsed.matchId);
       setMatchId(joined.match_id);
-      setGameState(emptyState);
     } catch {
       setError("Failed to create room");
     } finally {
@@ -175,7 +178,6 @@ export default function App() {
       const parsed = (res.payload || {}) as { matchId: string };
       const joined = await socket.joinMatch(parsed.matchId);
       setMatchId(joined.match_id);
-      setGameState(emptyState);
     } catch {
       setError("Failed to join quick match");
     } finally {
@@ -191,7 +193,6 @@ export default function App() {
     try {
       const joined = await socket.joinMatch(id);
       setMatchId(joined.match_id);
-      setGameState(emptyState);
     } catch {
       setError("Failed to join room");
     } finally {
@@ -205,7 +206,7 @@ export default function App() {
 
     setError("");
     try {
-      await socket.sendMatchState(matchId, MATCH_OPCODES.MOVE, JSON.stringify({ position }));
+      await socket.sendMatchState(matchId, MATCH_OPCODES.MOVE_BASE + position, "");
     } catch {
       setError("Failed to send move");
     }

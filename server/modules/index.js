@@ -7,6 +7,7 @@ const MATCH_OPCODES = {
     STATE: 1,
     MOVE: 2,
     ERROR: 3,
+    MOVE_BASE: 100,
 };
 const MATCH_NAME = "tic_tac_toe_authoritative";
 const createInitialState = () => ({
@@ -49,31 +50,104 @@ const buildPublicState = (state) => ({
     winner: state.winner,
     moveCount: state.moveCount,
     players: Object.values(state.players).map((p) => ({
+        userId: p.userId,
         username: p.username,
         mark: p.mark,
     })),
 });
+const getPresenceUserId = (presence) => {
+    const p = presence;
+    return p.userId || p.user_id || "";
+};
+const getPresenceUsername = (presence) => {
+    const p = presence;
+    return p.username || "";
+};
+const getMessageOpCode = (message) => {
+    const m = message;
+    return typeof m.opCode === "number" ? m.opCode : (m.op_code || 0);
+};
+const getPositionFromPayload = (message) => {
+    var _a, _b, _c;
+    const m = message;
+    const raw = m.data;
+    if (raw === null || raw === undefined) {
+        return null;
+    }
+    let parsed = raw;
+    if (raw instanceof Uint8Array) {
+        try {
+            parsed = JSON.parse(nkruntime.binaryToString(raw));
+        }
+        catch (_e) {
+            return null;
+        }
+    }
+    else if (typeof raw === "string") {
+        const trimmed = raw.trim();
+        if (!trimmed) {
+            return null;
+        }
+        try {
+            parsed = JSON.parse(trimmed);
+        }
+        catch (_e) {
+            return null;
+        }
+    }
+    if (typeof parsed === "number" && Number.isInteger(parsed)) {
+        return parsed;
+    }
+    if (parsed && typeof parsed === "object") {
+        const obj = parsed;
+        const value = (_c = (_b = (_a = obj.position) !== null && _a !== void 0 ? _a : obj.index) !== null && _b !== void 0 ? _b : obj.cell) !== null && _c !== void 0 ? _c : obj.pos;
+        if (typeof value === "number" && Number.isInteger(value)) {
+            return value;
+        }
+        if (typeof value === "string" && value.trim() !== "") {
+            const candidate = Number.parseInt(value, 10);
+            return Number.isInteger(candidate) ? candidate : null;
+        }
+    }
+    return null;
+};
+const getMessagePresence = (message) => {
+    const m = message;
+    return m.sender || m.presence || null;
+};
+const getMessageSenderUserId = (message) => {
+    const presence = getMessagePresence(message);
+    if (!presence)
+        return "";
+    return getPresenceUserId(presence);
+};
 function matchInit(_ctx, _logger, _nk, params) {
     const state = createInitialState();
     state.roomCode = typeof params.roomCode === "string" ? params.roomCode : "";
     return { state, tickRate: 10, label: makeLabel(state) };
 }
 function matchJoinAttempt(_ctx, _logger, _nk, _dispatcher, _tick, state, presence, _metadata) {
-    if (state.playerOrder.length >= 2 && !state.players[presence.userId]) {
+    const userId = getPresenceUserId(presence);
+    if (state.playerOrder.length >= 2 && !state.players[userId]) {
         return { state, accept: false, rejectMessage: "Match is full" };
     }
     return { state, accept: true };
 }
 function matchJoin(_ctx, _logger, _nk, dispatcher, _tick, state, presences) {
     for (const presence of presences) {
-        if (!state.players[presence.userId]) {
+        const userId = getPresenceUserId(presence);
+        const username = getPresenceUsername(presence);
+        if (!userId) {
+            continue;
+        }
+        if (!state.players[userId]) {
             const mark = state.playerOrder.length === 0 ? "X" : "O";
-            state.players[presence.userId] = {
-                userId: presence.userId,
-                username: presence.username,
+            state.players[userId] = {
+                userId,
+                username,
                 mark,
             };
-            state.playerOrder.push(presence.userId);
+            state.playerOrder.push(userId);
         }
     }
     if (state.playerOrder.length === 2) {
@@ -85,9 +159,10 @@ function matchJoin(_ctx, _logger, _nk, dispatcher, _tick, state, presences) {
 }
 function matchLeave(_ctx, _logger, _nk, dispatcher, _tick, state, presences) {
     for (const presence of presences) {
-        if (state.players[presence.userId]) {
-            delete state.players[presence.userId];
-            state.playerOrder = state.playerOrder.filter((id) => id !== presence.userId);
+        const userId = getPresenceUserId(presence);
+        if (state.players[userId]) {
+            delete state.players[userId];
+            state.playerOrder = state.playerOrder.filter((id) => id !== userId);
         }
     }
     state.started = state.playerOrder.length === 2;
@@ -100,37 +175,44 @@ function matchLeave(_ctx, _logger, _nk, dispatcher, _tick, state, presences) {
 }
 function matchLoop(_ctx, _logger, _nk, dispatcher, _tick, state, messages) {
     for (const message of messages) {
-        if (message.opCode !== MATCH_OPCODES.MOVE) {
+        const opCode = getMessageOpCode(message);
+        const hasPayloadMove = opCode === MATCH_OPCODES.MOVE;
+        const hasOpcodeMove = opCode >= MATCH_OPCODES.MOVE_BASE && opCode <= MATCH_OPCODES.MOVE_BASE + 8;
+        if (!hasPayloadMove && !hasOpcodeMove) {
             continue;
         }
+        const senderPresence = getMessagePresence(message);
+        const senderUserId = getMessageSenderUserId(message);
         if (!state.started || state.winner !== "") {
-            dispatcher.broadcastMessage(MATCH_OPCODES.ERROR, JSON.stringify({ message: "Match not active" }), [message.sender]);
+            if (senderPresence) {
+                dispatcher.broadcastMessage(MATCH_OPCODES.ERROR, JSON.stringify({ message: "Match not active" }), [senderPresence]);
+            }
             continue;
         }
-        const player = state.players[message.sender.userId];
+        const player = state.players[senderUserId];
         if (!player) {
-            dispatcher.broadcastMessage(MATCH_OPCODES.ERROR, JSON.stringify({ message: "Player not in match" }), [message.sender]);
+            if (senderPresence) {
+                dispatcher.broadcastMessage(MATCH_OPCODES.ERROR, JSON.stringify({ message: "Player not in match" }), [senderPresence]);
+            }
             continue;
         }
         if (player.mark !== state.currentTurn) {
-            dispatcher.broadcastMessage(MATCH_OPCODES.ERROR, JSON.stringify({ message: "Not your turn" }), [message.sender]);
+            if (senderPresence) {
+                dispatcher.broadcastMessage(MATCH_OPCODES.ERROR, JSON.stringify({ message: "Not your turn" }), [senderPresence]);
+            }
             continue;
         }
-        let payload;
-        try {
-            payload = JSON.parse(nkruntime.binaryToString(message.data));
-        }
-        catch (_e) {
-            dispatcher.broadcastMessage(MATCH_OPCODES.ERROR, JSON.stringify({ message: "Invalid move payload" }), [message.sender]);
-            continue;
-        }
-        const position = payload.position;
-        if (!Number.isInteger(position) || position < 0 || position > 8) {
-            dispatcher.broadcastMessage(MATCH_OPCODES.ERROR, JSON.stringify({ message: "Move out of bounds" }), [message.sender]);
+        const position = hasOpcodeMove ? opCode - MATCH_OPCODES.MOVE_BASE : getPositionFromPayload(message);
+        if (position === null || position < 0 || position > 8) {
+            if (senderPresence) {
+                dispatcher.broadcastMessage(MATCH_OPCODES.ERROR, JSON.stringify({ message: "Move out of bounds" }), [senderPresence]);
+            }
             continue;
         }
         if (state.board[position] !== "") {
-            dispatcher.broadcastMessage(MATCH_OPCODES.ERROR, JSON.stringify({ message: "Cell already taken" }), [message.sender]);
+            if (senderPresence) {
+                dispatcher.broadcastMessage(MATCH_OPCODES.ERROR, JSON.stringify({ message: "Cell already taken" }), [senderPresence]);
+            }
             continue;
         }
         state.board[position] = player.mark;

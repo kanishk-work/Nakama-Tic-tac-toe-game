@@ -24,6 +24,7 @@ const MATCH_OPCODES = {
   STATE: 1,
   MOVE: 2,
   ERROR: 3,
+  MOVE_BASE: 100,
 };
 
 const MATCH_NAME = "tic_tac_toe_authoritative";
@@ -74,10 +75,85 @@ const buildPublicState = (state: MatchState) => ({
   winner: state.winner,
   moveCount: state.moveCount,
   players: Object.values(state.players).map((p) => ({
+    userId: p.userId,
     username: p.username,
     mark: p.mark,
   })),
 });
+
+const getPresenceUserId = (presence: nkruntime.Presence): string => {
+  const p = presence as unknown as { userId?: string; user_id?: string };
+  return p.userId || p.user_id || "";
+};
+
+const getPresenceUsername = (presence: nkruntime.Presence): string => {
+  const p = presence as unknown as { username?: string };
+  return p.username || "";
+};
+
+const getMessageOpCode = (message: nkruntime.MatchDataMessage): number => {
+  const m = message as unknown as { opCode?: number; op_code?: number };
+  return typeof m.opCode === "number" ? m.opCode : (m.op_code || 0);
+};
+
+const getPositionFromPayload = (message: nkruntime.MatchDataMessage): number | null => {
+  const m = message as unknown as { data?: unknown };
+  const raw = m.data;
+
+  if (raw === null || raw === undefined) {
+    return null;
+  }
+
+  let parsed: unknown = raw;
+
+  if (raw instanceof Uint8Array) {
+    try {
+      parsed = JSON.parse(nkruntime.binaryToString(raw));
+    } catch (_e) {
+      return null;
+    }
+  } else if (typeof raw === "string") {
+    const trimmed = raw.trim();
+    if (!trimmed) {
+      return null;
+    }
+    try {
+      parsed = JSON.parse(trimmed);
+    } catch (_e) {
+      return null;
+    }
+  }
+
+  if (typeof parsed === "number" && Number.isInteger(parsed)) {
+    return parsed;
+  }
+
+  if (parsed && typeof parsed === "object") {
+    const obj = parsed as Record<string, unknown>;
+    const value = obj.position ?? obj.index ?? obj.cell ?? obj.pos;
+
+    if (typeof value === "number" && Number.isInteger(value)) {
+      return value;
+    }
+    if (typeof value === "string" && value.trim() !== "") {
+      const candidate = Number.parseInt(value, 10);
+      return Number.isInteger(candidate) ? candidate : null;
+    }
+  }
+
+  return null;
+};
+
+const getMessagePresence = (message: nkruntime.MatchDataMessage): nkruntime.Presence | null => {
+  const m = message as unknown as { sender?: nkruntime.Presence; presence?: nkruntime.Presence };
+  return m.sender || m.presence || null;
+};
+
+const getMessageSenderUserId = (message: nkruntime.MatchDataMessage): string => {
+  const presence = getMessagePresence(message);
+  if (!presence) return "";
+  return getPresenceUserId(presence);
+};
 
 function matchInit(_ctx: nkruntime.Context, _logger: nkruntime.Logger, _nk: nkruntime.Nakama, params: Record<string, unknown>) {
   const state = createInitialState();
@@ -95,7 +171,8 @@ function matchJoinAttempt(
   presence: nkruntime.Presence,
   _metadata: Record<string, unknown>,
 ) {
-  if (state.playerOrder.length >= 2 && !state.players[presence.userId]) {
+  const userId = getPresenceUserId(presence);
+  if (state.playerOrder.length >= 2 && !state.players[userId]) {
     return { state, accept: false, rejectMessage: "Match is full" };
   }
   return { state, accept: true };
@@ -111,14 +188,21 @@ function matchJoin(
   presences: nkruntime.Presence[],
 ) {
   for (const presence of presences) {
-    if (!state.players[presence.userId]) {
+    const userId = getPresenceUserId(presence);
+    const username = getPresenceUsername(presence);
+
+    if (!userId) {
+      continue;
+    }
+
+    if (!state.players[userId]) {
       const mark: "X" | "O" = state.playerOrder.length === 0 ? "X" : "O";
-      state.players[presence.userId] = {
-        userId: presence.userId,
-        username: presence.username,
+      state.players[userId] = {
+        userId,
+        username,
         mark,
       };
-      state.playerOrder.push(presence.userId);
+      state.playerOrder.push(userId);
     }
   }
 
@@ -141,9 +225,10 @@ function matchLeave(
   presences: nkruntime.Presence[],
 ) {
   for (const presence of presences) {
-    if (state.players[presence.userId]) {
-      delete state.players[presence.userId];
-      state.playerOrder = state.playerOrder.filter((id) => id !== presence.userId);
+    const userId = getPresenceUserId(presence);
+    if (state.players[userId]) {
+      delete state.players[userId];
+      state.playerOrder = state.playerOrder.filter((id) => id !== userId);
     }
   }
 
@@ -167,42 +252,51 @@ function matchLoop(
   messages: nkruntime.MatchDataMessage[],
 ) {
   for (const message of messages) {
-    if (message.opCode !== MATCH_OPCODES.MOVE) {
+    const opCode = getMessageOpCode(message);
+    const hasPayloadMove = opCode === MATCH_OPCODES.MOVE;
+    const hasOpcodeMove = opCode >= MATCH_OPCODES.MOVE_BASE && opCode <= MATCH_OPCODES.MOVE_BASE + 8;
+
+    if (!hasPayloadMove && !hasOpcodeMove) {
       continue;
     }
+
+    const senderPresence = getMessagePresence(message);
+    const senderUserId = getMessageSenderUserId(message);
 
     if (!state.started || state.winner !== "") {
-      dispatcher.broadcastMessage(MATCH_OPCODES.ERROR, JSON.stringify({ message: "Match not active" }), [message.sender]);
+      if (senderPresence) {
+        dispatcher.broadcastMessage(MATCH_OPCODES.ERROR, JSON.stringify({ message: "Match not active" }), [senderPresence]);
+      }
       continue;
     }
 
-    const player = state.players[message.sender.userId];
+    const player = state.players[senderUserId];
     if (!player) {
-      dispatcher.broadcastMessage(MATCH_OPCODES.ERROR, JSON.stringify({ message: "Player not in match" }), [message.sender]);
+      if (senderPresence) {
+        dispatcher.broadcastMessage(MATCH_OPCODES.ERROR, JSON.stringify({ message: "Player not in match" }), [senderPresence]);
+      }
       continue;
     }
 
     if (player.mark !== state.currentTurn) {
-      dispatcher.broadcastMessage(MATCH_OPCODES.ERROR, JSON.stringify({ message: "Not your turn" }), [message.sender]);
+      if (senderPresence) {
+        dispatcher.broadcastMessage(MATCH_OPCODES.ERROR, JSON.stringify({ message: "Not your turn" }), [senderPresence]);
+      }
       continue;
     }
 
-    let payload: { position: number };
-    try {
-      payload = JSON.parse(nkruntime.binaryToString(message.data));
-    } catch (_e) {
-      dispatcher.broadcastMessage(MATCH_OPCODES.ERROR, JSON.stringify({ message: "Invalid move payload" }), [message.sender]);
-      continue;
-    }
-
-    const position = payload.position;
-    if (!Number.isInteger(position) || position < 0 || position > 8) {
-      dispatcher.broadcastMessage(MATCH_OPCODES.ERROR, JSON.stringify({ message: "Move out of bounds" }), [message.sender]);
+    const position = hasOpcodeMove ? opCode - MATCH_OPCODES.MOVE_BASE : getPositionFromPayload(message);
+    if (position === null || position < 0 || position > 8) {
+      if (senderPresence) {
+        dispatcher.broadcastMessage(MATCH_OPCODES.ERROR, JSON.stringify({ message: "Move out of bounds" }), [senderPresence]);
+      }
       continue;
     }
 
     if (state.board[position] !== "") {
-      dispatcher.broadcastMessage(MATCH_OPCODES.ERROR, JSON.stringify({ message: "Cell already taken" }), [message.sender]);
+      if (senderPresence) {
+        dispatcher.broadcastMessage(MATCH_OPCODES.ERROR, JSON.stringify({ message: "Cell already taken" }), [senderPresence]);
+      }
       continue;
     }
 
