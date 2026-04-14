@@ -1,0 +1,13 @@
+{
+  "name": "nakama-ttt-server",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Nakama authoritative Tic-Tac-Toe server runtime modules",
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "watch": "tsc -w -p tsconfig.json"
+  },
+  "devDependencies": {
+    "typescript": "^5.8.3"
+  }
+}

@@ -1,0 +1,42 @@
+version: "3.9"
+
+services:
+  postgres:
+    image: postgres:18.3
+    container_name: nakama-postgres
+    environment:
+      POSTGRES_USER: nakama
+      POSTGRES_PASSWORD: nakama
+      POSTGRES_DB: nakama
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U nakama -d nakama"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+    volumes:
+      - ./data/postgres:/var/lib/postgresql/data
+    ports:
+      - "5432:5432"
+
+  nakama:
+    image: heroiclabs/nakama:3.38.0
+    container_name: nakama
+    depends_on:
+      postgres:
+        condition: service_healthy
+    entrypoint:
+      - "/bin/sh"
+      - "-ecx"
+      - >
+        /nakama/nakama migrate up --database.address postgres://nakama:nakama@postgres:5432/nakama?sslmode=disable &&
+        exec /nakama/nakama --name nakama1 --database.address postgres://nakama:nakama@postgres:5432/nakama?sslmode=disable --config /nakama/data/local.yml
+    restart: unless-stopped
+    links:
+      - postgres
+    volumes:
+      - ./local.yml:/nakama/data/local.yml:ro
+      - ./modules:/nakama/data/modules:ro
+    ports:
+      - "7349:7349"
+      - "7350:7350"
+      - "7351:7351"
